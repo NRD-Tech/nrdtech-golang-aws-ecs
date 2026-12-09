@@ -285,3 +285,9 @@ project-name/
 ├── go.sum                # Go module dependencies checksum
 └── README.md             # Project overview and documentation
 ```
+
+## Encryption defaults
+
+- **Load balancer:** `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`: TLS 1.3 and 1.2 with forward-secret ciphers only, plus hybrid post-quantum (ML-KEM) key exchange for clients that offer it.
+- **Outbound calls:** Go 1.24 and later offer post-quantum key exchange (X25519MLKEM768) by default. Keep the `go` line in `go.mod` at 1.24 or higher and do not set `CurvePreferences`.
+- **At rest:** the ECR repository and the SQS queue are encrypted with AES-256, set explicitly in Terraform. Images are scanned on push.
