@@ -334,3 +334,17 @@ def test_non_interactive_scheduled_type(tmp_path, monkeypatch):
 
     main_go = (cmd_dir / "main.go").read_text()
     assert "Hello, World!" in main_go
+
+
+# ---------------------------------------------------------------------------
+# Trigger names must be ones Terraform acts on
+# ---------------------------------------------------------------------------
+def test_trigger_types_exist_in_terraform():
+    tf_dir = os.path.join(_PROJECT_ROOT, "terraform", "main")
+    text = ""
+    for name in os.listdir(tf_dir):
+        if name.endswith(".tf") and name != "variables.tf":
+            with open(os.path.join(tf_dir, name), encoding="utf-8") as f:
+                text += f.read()
+    for app_type, trigger in setup_project.TRIGGER_TYPE_MAP.items():
+        assert f'"{trigger}"' in text, f"{app_type} -> {trigger} matches nothing in Terraform"

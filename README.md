@@ -6,7 +6,7 @@ For a **detailed workflow and concept guide** (ECS, tasks, task definition, IAM,
 
 # Technology Stack
 
-- Golang 1.26.5
+- Golang 1.27.5
 - Docker
 - Terraform (single main stack; state in S3)
 - Tags + AWS Resource Groups for cost/resource grouping
@@ -104,7 +104,7 @@ git commit -m 'init'
     - **trigger_type** — `ecs_eventbridge` (scheduled), `ecs_api_service` (public ALB + service), or `ecs_internal_api_service` (internal ALB + service). See [Architecture](#architecture) and [Trigger type mechanism](#trigger-type-mechanism).
   - Optional: set `VPC_NAME` to a VPC tag name for a custom VPC; leave unset for the default VPC.
 - Edit go.mod — set the module name (e.g. same as APP_IDENT_WITHOUT_ENV).
-- For **ecs_eventbridge**: ensure your app and Dockerfile support a short-lived task (run and exit). For **ecs_api_service** / **ecs_internal_api_service**: ensure the app exposes HTTP on port 8080 (e.g. `/healthcheck` for the ALB) and add Fiber if needed: `go get github.com/gofiber/fiber/v2`.
+- For **ecs_eventbridge**: ensure your app and Dockerfile support a short-lived task (run and exit). For **ecs_api_service** / **ecs_internal_api_service**: ensure the app exposes HTTP on port 8080 (e.g. `/healthcheck` for the ALB). `setup.py` writes a Fiber v3 starter for the API types.
 
 * Commit your changes to git
 
@@ -115,35 +115,23 @@ git commit -a -m 'updated config'
 
 ## Enable GitHub Flow Deployment (Default and Preferred Method)
 
-**Note:** The workflow file `.github/workflows/github_flow.yml` is included and active. It reads configuration from `config.global` and `config.<env>` (no manual editing of the workflow needed).
+`setup.py --enable-github-workflow` turns the workflow on (or rename `.github/workflows/github_flow.yml.disabled` to `github_flow.yml`). It reads the role and region from `config.global`.
 
-The GitHub Flow workflow will:
+| Event | What runs |
+|-------|-----------|
+| Pull request to `main` | Tests, Terraform scan, and a staging plan posted as a PR comment |
+| Push to `main` | Tests, Terraform scan, and a staging plan |
+| Publish a GitHub release (`./create-release.sh`) | Tests and a production plan |
+| Actions → Run workflow | Deploys or destroys the environment you pick |
+| Push a tag `destroy-staging-*` / `destroy-prod-*` | Destroys that environment |
+| Every Monday | Drift check on staging and production |
 
-- Run tests on all pushes and pull requests to `main`
-- Deploy to **staging** on push to `main` (using `config.global` and `config.staging`; **trigger_type** and other vars are read from these)
-- Deploy to **production** when a version tag (e.g. `v1.0.0`) is pushed (using `config.prod`)
-- Run **destroy** for an environment when a destroy tag is pushed: `destroy-staging-*` or `destroy-prod-*`
+`GITHUB_APPROVAL_MODE` in `config.global` decides how plans get applied:
 
-### Deploy to Staging
+- `dispatch` (default): a push or release only plans. To apply, use **Actions → Run workflow**. Production only runs from `main` or a `v*` tag.
+- `environment`: a push or release also applies, after approval on the `staging` / `production` GitHub Environment. **Add required reviewers to both environments first.** Without them GitHub does not pause, and the apply runs straight away.
 
-Simply push your changes to the `main` branch:
-
-```
-git push origin main
-```
-
-The workflow will automatically deploy to staging after tests pass.
-
-### Deploy to Production
-
-Create and push a version tag:
-
-```
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-The workflow will automatically deploy to production after tests pass.
+Destroy tags also go through those environments, so without required reviewers anyone who can push a tag can destroy production.
 
 ### Testing the API after deploy (trigger_type = ecs_api_service)
 
@@ -166,51 +154,22 @@ The workflow will automatically deploy to production after tests pass.
    curl https://api-staging.mycompany.com/
    curl https://api-staging.mycompany.com/ping
    ```
-   Replace the host with your API_DOMAIN or ALB DNS. If the template's Fiber routes are still commented out in `cmd/app/main.go`, uncomment the API service block and add a `GET /healthcheck` handler that returns 200 so the ALB can mark targets healthy.
+   Replace the host with your API_DOMAIN or ALB DNS. `GET /healthcheck` must return 200 or the ALB marks the targets unhealthy.
 
 ### Testing EventBridge deploy (trigger_type = ecs_eventbridge)
 
 Run one task manually in the ECS cluster (AWS Console: ECS → Clusters → your cluster → Run new task, or use `aws ecs run-task`), then check CloudWatch Logs for the log group `/ecs/<APP_IDENT>` to confirm the container ran.
 
-## (Alternative: If using Bitbucket) Enable Bitbucket Pipeline
-
-- Push your git project up into a new Bitbucket project
-- Navigate to your project on Bitbucket
-  - Click Repository Settings
-  - Click Pipelines->Settings
-    - Click Enable Pipelines
-- Deploy to Staging:
-  ```
-  git checkout -b staging
-  git push --set-upstream origin staging
-  ```
-- Deploy to Production:
-  ```
-  git checkout -b production
-  git push --set-upstream origin production
-  ```
-
 ## Un-Deploying
 
 ### Un-Deploying with GitHub Flow
 
-- **Via tags (recommended):** Push a destroy tag to run the destroy job in the workflow.
+- **Via tags:** Push a destroy tag to run the destroy job in the workflow.
   - Staging: `git tag destroy-staging-1 && git push origin destroy-staging-1`
   - Production: `git tag destroy-prod-1 && git push origin destroy-prod-1`
 - **Manually:** Run the destroy script locally (with AWS credentials and env loaded):
   - Staging: `ENVIRONMENT=staging ./deploy.sh -d`
   - Production: `ENVIRONMENT=prod ./deploy.sh -d`
-
-### Un-Deploying in Bitbucket
-
-1. Navigate to the Bitbucket project website
-2. Click Pipelines in the left nav menu
-3. Click Run pipeline button
-4. Choose the branch you want to un-deploy
-5. Choose the appropriate un-deploy Pipeline
-   - un-deploy-staging
-   - un-deploy-production
-6. Click Run
 
 # Misc How-To's
 
@@ -285,6 +244,20 @@ project-name/
 ├── go.sum                # Go module dependencies checksum
 └── README.md             # Project overview and documentation
 ```
+
+## Security defaults
+
+- **Network:** tasks accept traffic only from the load balancer. They can reach port 443 anywhere and everything inside the VPC. Open other ports with `TASK_EXTRA_EGRESS_RULES`.
+- **Public API:** `ecs_api_service` is open to the internet and the starter routes have no authentication. Limit callers with `API_ALLOWED_CIDRS`, or add authentication in the app. Set `API_DOMAIN` too: with it, HTTP redirects to HTTPS; without it, the API is plain HTTP.
+- **AWS access:** the task can read secrets named `${APP_IDENT}/*` and has no S3 access. Grant more by name with `TASK_SECRET_ARNS` and `TASK_S3_BUCKETS`.
+- **Container user:** the app runs as the non-root user `app`.
+- **Images:** base images are pinned to a version, and the Docker build token for private packages is passed as a BuildKit secret, so it never lands in an image layer or a Terraform plan.
+- **Logs:** CloudWatch logs are kept for `LOG_RETENTION_DAYS` (default 90).
+- **Providers:** `terraform/main/.terraform.lock.hcl` is committed so every machine uses the same provider builds. After changing a version constraint, refresh it with:
+
+  ```bash
+  cd terraform/main && terraform init -backend=false -upgrade && terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_amd64 -platform=darwin_arm64 -platform=windows_amd64
+  ```
 
 ## Encryption defaults
 

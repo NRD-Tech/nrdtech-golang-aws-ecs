@@ -2,7 +2,6 @@
 from __future__ import print_function
 
 import os
-import shutil
 import subprocess
 import sys
 
@@ -18,7 +17,7 @@ import (
 \t"os/signal"
 \t"syscall"
 
-\t"github.com/gofiber/fiber/v2"
+\t"github.com/gofiber/fiber/v3"
 
 \t"{module}/internal/loggingx"
 )
@@ -29,13 +28,13 @@ func main() {{
 
 \tapp := fiber.New()
 
-\tapp.Get("/", func(c *fiber.Ctx) error {{
+\tapp.Get("/", func(c fiber.Ctx) error {{
 \t\treturn c.SendString("Hello, Fiber!")
 \t}})
-\tapp.Get("/ping", func(c *fiber.Ctx) error {{
+\tapp.Get("/ping", func(c fiber.Ctx) error {{
 \t\treturn c.SendString("pong")
 \t}})
-\tapp.Get("/healthcheck", func(c *fiber.Ctx) error {{
+\tapp.Get("/healthcheck", func(c fiber.Ctx) error {{
 \t\treturn c.SendStatus(fiber.StatusOK)
 \t}})
 
